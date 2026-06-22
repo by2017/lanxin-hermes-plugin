@@ -1,0 +1,37 @@
+name: lanxin-hermes-plugins
+label: 蓝信 (Lanxin)
+kind: platform
+version: 1.0.0
+description: > 
+  蓝信 (Lanxin/Hygon IM) 平台适配器。
+  支持私聊和群聊，AES加密回调，多轮对话。
+author: Nous Research
+homepage: https://github.com/nousresearch/lanxin-hermes
+
+requires_env:
+  - name: LANXIN_APP_ID
+    description: "蓝信应用 AppId"
+    prompt: "蓝信 AppId"
+    password: false
+  - name: LANXIN_APP_SECRET
+    description: "蓝信应用 AppSecret"
+    prompt: "蓝信 AppSecret"
+    password: true
+  - name: LANXIN_API_GW
+    description: "蓝信 API 网关地址"
+    prompt: "蓝信 API 网关地址"
+    password: true
+
+optional_env:
+  - name: LANXIN_AES_KEY
+    description: "回调 AES 解密密钥 (Base64)"
+    prompt: "AES 密钥"
+    password: true
+  - name: LANXIN_SIGN_TOKEN
+    description: "回调签名验证令牌"
+    prompt: "签名令牌"
+    password: true
+  - name: LANXIN_BOT_PORT
+    description: "Bot 回调监听端口 (默认: 8805)"
+    prompt: "Bot 端口"
+    password: false
