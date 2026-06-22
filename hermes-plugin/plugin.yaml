@@ -1,37 +1,46 @@
-name: lanxin-hermes-plugins
+name: lanxin-platform
 label: 蓝信 (Lanxin)
 kind: platform
 version: 1.0.0
-description: > 
+description: >
   蓝信 (Lanxin/Hygon IM) 平台适配器。
   支持私聊和群聊，AES加密回调，多轮对话。
+  适用于海光信息内部通讯平台。
 author: Nous Research
-homepage: https://github.com/nousresearch/lanxin-hermes
+homepage: https://github.com/nousresearch/hermes-agent
 
 requires_env:
   - name: LANXIN_APP_ID
-    description: "蓝信应用 AppId"
+    description: "蓝信开放平台应用 AppId"
     prompt: "蓝信 AppId"
     password: false
   - name: LANXIN_APP_SECRET
-    description: "蓝信应用 AppSecret"
+    description: "蓝信开放平台应用 AppSecret"
     prompt: "蓝信 AppSecret"
     password: true
   - name: LANXIN_API_GW
     description: "蓝信 API 网关地址"
     prompt: "蓝信 API 网关地址"
     password: true
-
-optional_env:
   - name: LANXIN_AES_KEY
-    description: "回调 AES 解密密钥 (Base64)"
-    prompt: "AES 密钥"
+    description: "回调 AES-256 解密密钥 (Base64 编码)"
+    prompt: "AES 解密密钥"
     password: true
   - name: LANXIN_SIGN_TOKEN
-    description: "回调签名验证令牌"
+    description: "回调 HMAC-SHA256 签名验证令牌"
     prompt: "签名令牌"
     password: true
+
+optional_env:
   - name: LANXIN_BOT_PORT
-    description: "Bot 回调监听端口 (默认: 8805)"
-    prompt: "Bot 端口"
+    description: "回调监听端口 (默认: 8805)"
+    prompt: "监听端口"
+    password: false
+  - name: LANXIN_ALLOWED_USERS
+    description: "允许使用的用户ID (逗号分隔，留空允许所有)"
+    prompt: "允许用户"
+    password: false
+  - name: LANXIN_ALLOW_ALL_USERS
+    description: "允许所有用户访问 (true/false)"
+    prompt: "允许所有?"
     password: false

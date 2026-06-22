@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+*.log
+.venv/
+venv/
+node_modules/
+.DS_Store
+*.tar.gz

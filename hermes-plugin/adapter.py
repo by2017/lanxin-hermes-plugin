@@ -1,7 +1,7 @@
 """
 蓝信 (Lanxin) Hermes 平台适配器
 
-接收蓝信回调消息 → 解密 → 通过 Hermes Agent 处理 → 回复
+实现 BasePlatformAdapter 接口，处理蓝信回调消息。
 """
 import asyncio
 import base64
@@ -25,9 +25,10 @@ from gateway.platforms.base import (
 )
 from gateway.config import Platform
 
-# ── 蓝信 API ──────────────────────────────────────────────────
 
-class LanxinAPI:
+# ── 蓝信 API 客户端 ──────────────────────────────────────────
+
+class LanxinClient:
     """蓝信开放平台 API 封装"""
 
     def __init__(self, app_id: str, app_secret: str, api_gw: str):
@@ -38,22 +39,21 @@ class LanxinAPI:
         self._token_expires: float = 0
 
     async def _request(self, method: str, path: str, data: dict = None) -> dict:
+        """发送 HTTP 请求"""
         import aiohttp
         url = f"{self.api_gw}{path}"
         headers = {"Content-Type": "application/json"}
-        if self._token:
-            headers["Authorization"] = f"Bearer {self._token}"
 
         async with aiohttp.ClientSession() as session:
             if method == "GET":
-                async with session.get(url, headers=headers, params=data) as resp:
+                async with session.get(url, headers=headers, params=data, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     return await resp.json()
             else:
-                async with session.post(url, headers=headers, json=data) as resp:
+                async with session.post(url, headers=headers, json=data, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     return await resp.json()
 
     async def get_token(self) -> str:
-        """获取 App Token"""
+        """获取 App Token（带缓存）"""
         if self._token and time.time() < self._token_expires:
             return self._token
 
@@ -68,21 +68,12 @@ class LanxinAPI:
             return self._token
         raise Exception(f"获取 Token 失败: {result}")
 
-    async def send_private_message(self, user_id: str, content: str):
-        """发送私聊消息"""
+    async def send_message(self, chat_type: str, chat_id: str, content: str) -> dict:
+        """发送消息"""
         token = await self.get_token()
-        return await self._request("POST", "/v1/message/private/send", {
-            "receiveId": user_id,
-            "contentType": "text",
-            "content": content,
-            "type": "text",
-        })
-
-    async def send_group_message(self, group_id: str, content: str):
-        """发送群聊消息"""
-        token = await self.get_token()
-        return await self._request("POST", "/v1/message/group/send", {
-            "receiveId": group_id,
+        endpoint = "private" if chat_type == "private" else "group"
+        return await self._request("POST", f"/v1/message/{endpoint}/send", {
+            "receiveId": chat_id,
             "contentType": "text",
             "content": content,
             "type": "text",
@@ -104,7 +95,7 @@ def decrypt_aes(ciphertext_b64: str, key_b64: str) -> dict:
     decryptor = cipher.decryptor()
     plaintext = decryptor.update(ciphertext) + decryptor.finalize()
 
-    # 去除 PKCS7 padding
+    # PKCS7 padding
     pad_len = plaintext[-1]
     plaintext = plaintext[:-pad_len]
 
@@ -140,7 +131,13 @@ class LanxinAdapter(BasePlatformAdapter):
         self.sign_token = os.getenv("LANXIN_SIGN_TOKEN") or extra.get("sign_token", "")
         self.bot_port = int(os.getenv("LANXIN_BOT_PORT") or extra.get("bot_port", 8805))
 
-        self.api = LanxinAPI(self.app_id, self.app_secret, self.api_gw)
+        # 用户白名单
+        allowed_users = os.getenv("LANXIN_ALLOWED_USERS") or extra.get("allowed_users", "")
+        self.allowed_users = set(u.strip() for u in allowed_users.split(",") if u.strip())
+        self.allow_all = (os.getenv("LANXIN_ALLOW_ALL_USERS", "").lower() in {"true", "1", "yes"}
+                          or not self.allowed_users)
+
+        self.client = LanxinClient(self.app_id, self.app_secret, self.api_gw)
         self._app: Optional[web.Application] = None
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
@@ -178,6 +175,10 @@ class LanxinAdapter(BasePlatformAdapter):
             await self._runner.cleanup()
         logger.info("蓝信服务已停止")
 
+    def _is_user_allowed(self, user_id: str) -> bool:
+        """检查用户是否在白名单"""
+        return self.allow_all or user_id in self.allowed_users
+
     async def _handle_verify(self, request: web.Request) -> web.Response:
         """处理蓝信回调验证 (GET)"""
         challenge = request.query.get("challenge", "")
@@ -204,18 +205,18 @@ class LanxinAdapter(BasePlatformAdapter):
             else:
                 data = json.loads(data_encrypt)
 
-            # 提取消息
-            msg_type = data.get("type", "")
-            if msg_type != "message":
+            # 只处理消息类型
+            if data.get("type") != "message":
                 return web.json_response({"errCode": 0, "msg": "ok"})
 
+            # 提取消息
             content = data.get("content", "")
             chat_type = data.get("chatType", "private")
             sender_id = data.get("senderId", "")
             chat_id = data.get("chatId", "")
             message_id = data.get("messageId", "")
 
-            # 解析文本内容
+            # 解析文本
             if isinstance(content, str):
                 try:
                     content_obj = json.loads(content)
@@ -226,6 +227,11 @@ class LanxinAdapter(BasePlatformAdapter):
                 text = str(content)
 
             if not text.strip():
+                return web.json_response({"errCode": 0, "msg": "ok"})
+
+            # 用户权限检查
+            if not self._is_user_allowed(sender_id):
+                logger.info("用户 %s 不在白名单", sender_id)
                 return web.json_response({"errCode": 0, "msg": "ok"})
 
             # 构造 session_id
@@ -268,11 +274,10 @@ class LanxinAdapter(BasePlatformAdapter):
             result = await self._gateway.process_message(event)
 
             if result and result.text:
-                # 发送回复
                 if chat_type == "private":
-                    await self.api.send_private_message(user_id, result.text)
+                    await self.client.send_message("private", user_id, result.text)
                 else:
-                    await self.api.send_group_message(chat_id, result.text)
+                    await self.client.send_message("group", chat_id, result.text)
 
         except Exception as e:
             logger.error("处理消息异常: %s", e, exc_info=True)
@@ -281,15 +286,21 @@ class LanxinAdapter(BasePlatformAdapter):
         """健康检查"""
         return web.json_response({"status": "ok", "platform": "lanxin"})
 
-    async def send(self, chat_id: str, text: str, **kwargs) -> SendResult:
+    async def send(
+        self,
+        chat_id: str,
+        content: str,
+        reply_to: Optional[str] = None,
+        **kwargs
+    ) -> SendResult:
         """发送消息（供 Hermes 调用）"""
         try:
             if chat_id.startswith("private:"):
                 user_id = chat_id.split(":")[1]
-                await self.api.send_private_message(user_id, text)
+                await self.client.send_message("private", user_id, content)
             elif chat_id.startswith("group:"):
                 group_id = chat_id.split(":")[1]
-                await self.api.send_group_message(group_id, text)
+                await self.client.send_message("group", group_id, content)
             else:
                 return SendResult(success=False, error=f"未知 chat_id 格式: {chat_id}")
 
@@ -299,37 +310,64 @@ class LanxinAdapter(BasePlatformAdapter):
             logger.error("发送消息失败: %s", e)
             return SendResult(success=False, error=str(e))
 
+    async def send_typing(self, chat_id: str) -> None:
+        """发送打字指示器（蓝信不支持，忽略）"""
+        pass
+
+    async def send_image(
+        self,
+        chat_id: str,
+        image_url: str,
+        caption: Optional[str] = None,
+        **kwargs
+    ) -> SendResult:
+        """发送图片（蓝信仅支持文本，发送提示）"""
+        text = f"[图片] {caption}" if caption else "[图片]"
+        return await self.send(chat_id, text, **kwargs)
+
 
 # ── 插件注册 ──────────────────────────────────────────────────
 
 def check_requirements() -> bool:
-    return bool(os.getenv("LANXIN_APP_ID") and os.getenv("LANXIN_APP_SECRET"))
+    """检查必需的环境变量"""
+    return bool(
+        os.getenv("LANXIN_APP_ID") and
+        os.getenv("LANXIN_APP_SECRET") and
+        os.getenv("LANXIN_API_GW")
+    )
 
 
 def validate_config(config) -> bool:
+    """验证配置"""
     extra = getattr(config, "extra", {}) or {}
     return bool(
-        os.getenv("LANXIN_APP_ID") or extra.get("app_id")
-    ) and bool(
-        os.getenv("LANXIN_APP_SECRET") or extra.get("app_secret")
+        (os.getenv("LANXIN_APP_ID") or extra.get("app_id")) and
+        (os.getenv("LANXIN_APP_SECRET") or extra.get("app_secret")) and
+        (os.getenv("LANXIN_API_GW") or extra.get("api_gw"))
     )
 
 
 def is_connected(config) -> bool:
+    """检查是否已连接"""
     return check_requirements()
 
 
 def _env_enablement() -> dict | None:
+    """从环境变量加载配置"""
     app_id = os.getenv("LANXIN_APP_ID", "").strip()
     app_secret = os.getenv("LANXIN_APP_SECRET", "").strip()
-    if not app_id or not app_secret:
+    api_gw = os.getenv("LANXIN_API_GW", "").strip()
+
+    if not app_id or not app_secret or not api_gw:
         return None
+
     return {
         "app_id": app_id,
         "app_secret": app_secret,
-        "api_gw": os.getenv("LANXIN_API_GW", ""),
+        "api_gw": api_gw,
         "aes_key": os.getenv("LANXIN_AES_KEY", ""),
         "sign_token": os.getenv("LANXIN_SIGN_TOKEN", ""),
+        "allowed_users": os.getenv("LANXIN_ALLOWED_USERS", ""),
     }
 
 
@@ -345,6 +383,8 @@ def register(ctx):
         required_env=["LANXIN_APP_ID", "LANXIN_APP_SECRET", "LANXIN_API_GW"],
         install_hint="pip install cryptography aiohttp",
         env_enablement_fn=_env_enablement,
+        allowed_users_env="LANXIN_ALLOWED_USERS",
+        allow_all_env="LANXIN_ALLOW_ALL_USERS",
         emoji="🔵",
         platform_hint="You are chatting via 蓝信 (Lanxin). Use plain text only. Max 500 chars.",
         max_message_length=500,
